@@ -8,7 +8,10 @@ static bool smallTop;
 #ifdef SIEVE
 #define DIRECT
 #define SHIFTED
-enum { N = 184, F = 112, E = 174, S = 134, P = S - 6, Q = S + 6, minMass = 66 };
+/* The two 184-word searches use different suffix boundaries. */
+static int E;
+static bool short_trials;
+enum { N = 184, F = 112, S = 134, P = S - 6, Q = S + 6, minMass = 66 };
 #elif defined(DIRECT)
 #define SHIFTED
 enum { N = 186, F = 82, E = 166, S = 102, P = S - 6, Q = S + 6, minMass = 66 };
@@ -228,8 +231,9 @@ static inline int choices(bool keep, int i, U v, Change *buf, int shift) {
       U y0 = y ^ gx ^ g(b0), y2 = Y ^ gx2 ^ g(b2);
       U e = y0 - mix(a0, i + 1) - v;
       U h = za - mix(y0, i + 2);
-      U good = (((b0 ^ p) & H) == 0) & ((y2 - mix(a2, r + 1) - v) == e) &
-               (za2 - mix(y2, r + 2) == h) & (d != 0);
+      /* Integer masks keep all four tests available for vectorization. */
+      U good = (U)(((b0 ^ p) & H) == 0) & (U)(y2 - mix(a2, r + 1) - v == e) &
+               (U)(za2 - mix(y2, r + 2) == h) & (U)(d != 0);
       passing[l] = good;
       hit |= good;
     }
@@ -286,6 +290,15 @@ static void corrections(void) {
 static int makepair(bool reverse, bool keep, int i, int loops, int minwant,
                     int shift) {
   Change buf[16] = {0};
+#ifdef SIEVE
+  U origin = 0, salt = 0;
+  if (short_trials) {
+    origin = rnd();
+    salt = rnd();
+    minwant = keep ? 1 : 2;
+    loops = keep ? 4000000 : (reverse && i <= P + D ? 26000000 : 13000000);
+  }
+#endif
 #ifdef DIRECT
   int wanted = want(reverse ? i - 1 : i + 1 - D);
   U raw = reverse ? b[i + 395] : twist(b[i - D], b[i + 1 - D]);
@@ -306,7 +319,22 @@ static int makepair(bool reverse, bool keep, int i, int loops, int minwant,
   for (int t = 0; t < loops; t++) {
     if (!(t & 0x3ffff))
       poll_time();
-    U u = rnd(), v = rnd();
+    U u, v;
+#ifdef SIEVE
+    /* Walk distinct first words. Mix a salted copy for the second
+       word so retrying the pair does not replay the same sequence. */
+    if (short_trials) {
+      u = origin + (U)t * 2654435761u;
+      v = (u ^ (u >> 16) ^ salt) * 0x7feb352du;
+      v ^= v >> 15;
+      v *= 0x846ca68bu;
+      v ^= v >> 16;
+    } else
+#endif
+    {
+      u = rnd();
+      v = rnd();
+    }
     if (smallTop && i == N - 2)
       u = N;
 #ifdef DIRECT
@@ -438,6 +466,9 @@ static bool side(bool reverse) {
   const int outer = D ? 55000000 : 9500000, inner = D ? 40000000 : 2200000;
 #endif
   int lo = reverse ? Q : R + 2, hi = reverse ? N : P;
+#ifdef SIEVE
+  bool retried[N] = {false};
+#endif
   for (int q = lo; q < hi; q += 2) {
     int i = reverse ? hi - 2 - (q - lo) : q;
     bool keep = i < F || i >= E;
@@ -445,6 +476,15 @@ static bool side(bool reverse) {
                    : makepair(reverse, false, i, inner, 3, 24);
     if (got < 0)
       return false;
+#ifdef SIEVE
+    /* A preceding choice may leave no useful displacement. Retry the
+       previous pair once without disturbing the leading key word. */
+    if (short_trials && q > lo + (reverse ? 2 : 0) && !retried[i]) {
+      retried[i] = true;
+      if (!got || (!keep && got < 2 && (!reverse || i > P + D)))
+        q -= 4;
+    }
+#endif
   }
   return true;
 }
@@ -675,7 +715,9 @@ static bool finish(void) {
 }
 
 #ifdef SIEVE
-int sieve(U stream) {
+static int search_sieve(U stream, bool use_indexed) {
+  short_trials = use_indexed;
+  E = use_indexed ? N - 2 : N - 10;
   buildsieve();
   corrections();
   smallTop = true;
@@ -684,7 +726,13 @@ int sieve(U stream) {
     return 0;
   return center(1u << 24) && finish() ? N : 0;
 }
+int sieve(U stream) { return search_sieve(stream, false); }
+int indexed(U stream) { return search_sieve(stream, true); }
 #elif defined(DIRECT)
+const U *direct_corrections(void) {
+  corrections();
+  return corr[0];
+}
 int direct(U stream) {
   corrections();
   smallTop = true;

@@ -1,6 +1,6 @@
 # siege
 
-Compile a Befunge-98 source file to a [Seed](https://github.com/TryItOnline/seed) program. Siege writes two decimal integers separated by one space, with no trailing newline. The first is the source length in bytes. The second makes the original CPython 2.7 generator produce the file byte for byte.
+Compile a Befunge-98 source file to a [Seed](https://github.com/TryItOnline/seed) program. Siege writes two decimal integers separated by one space, with no trailing newline. The first is the source length in bytes. By default, the second makes the original CPython 2.7 generator produce the file byte for byte.
 
 The compiler, decoder, search algorithms and offline test driver are written in C99. They use the standard C and math libraries. No interpreter, solver package or database of answers is required.
 
@@ -63,6 +63,8 @@ Omit the input filename or use `-` to read stdin. Output defaults to stdout. A c
 | `--rounds N` | Try N consecutive streams and keep the least key found. Default 1. Deterministic methods do not benefit from repeats. |
 | `--seconds S` | Soft CPU budget per method per attempt. Default 600. Use 0 for no timer. Internal heuristic work limits still apply. |
 | `--first CHARS` | With `--method beam`, `--method nested`, `--method partial` or `--method partial128`, replace the first cell constraint with the characters listed. |
+| `--gap OFFSET LEN` | Allow `window` to vary LEN printable cells starting at zero-based byte OFFSET. |
+| `--slice N` | Restrict `window` to one part of a stream, numbered 0 through 4294967295. |
 | `--method NAME` | Restrict the search to one method, with no fallback. |
 | `-d`, `--decode` | Recover the byte stream. |
 | `-c`, `--check` | Compare all recovered bytes against the original. |
@@ -84,6 +86,8 @@ A **verified candidate** decodes correctly. A **proved minimum** additionally ru
 | `dense`, `compact`, `triple` | 1–87, 1–73, 1–73 | Join blocks of changes that cancel across three or four repetitions. |
 | `direct`, `slim`, `shifted`, `aligned` | 74–114 | Solve three overlapping rows with 186, 190, 192 or 198 words. |
 | `sieve` | 74–114 | Search 184 words using high-byte displacement masks. Opt in with an explicit method and a long time budget. |
+| `indexed` | 74–114 | Search 184 words with a longer inner interval and one retry at a preceding pair. Use `--seconds 0` for a complete stream. |
+| `window` | 114–156 | Search 176 words with an explicitly declared unused interval. Requires `--gap`. |
 | `cross` | 115–122 | Check both output contributions while joining two rows at 214 words. |
 | `bridge` | 115–184 | Join two rows and a partial third at 242 words. |
 | `pair` | 1–197 | Solve pairs of repeated key columns. |
@@ -103,6 +107,14 @@ The `partial` method divides the final search into 128 parts. For example, strea
 The `partial128` variant also uses 128 parts. Stream 2484 selects configuration 19 and part 52. It reproduces a 1,227-byte adder that accepts space-separated signed decimal integers. Run `make test-partial` to rebuild both adders and check their decoded sources.
 
 Run `make test-nested` to reproduce a 1,189-byte result using stream 1970. Its input is the first 31 bytes of the display example, a compiler test fragment. The full display program has its own separate example and score. This target replays the successful part of a much longer search.
+
+### Searching across an unused interval
+
+For a program that jumps over unused cells, `--method window --gap 46 41` allows Siege to fill offsets 46 through 86 with printable ASCII. All other bytes must match. The source must have 114 to 156 bytes. The gap must start at an offset from 1 to 46, and its exclusive end must be from 87 to 113. A gap cannot contain a newline in the generated program.
+
+Confirm that your program can neither execute the replaced cells nor depend on their contents. Siege only checks the specified bytes. Use `--decode` to save the complete generated source and `--check` to verify that file.
+
+The full search can use about 3 GiB. With `-v` it reports a slice number for a successful path. Add `--slice N` with the same stream to revisit that region using a smaller table. Both searches are heuristic. Hash collisions and work limits can change which candidates survive. The [SKI example](https://github.com/nn-ht/siege-golf/tree/main/205809) includes a tested recipe.
 
 ## Searching for a playfield
 

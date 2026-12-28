@@ -42,6 +42,8 @@ static void usage(FILE *fout) {
       "  --seconds S       CPU seconds per search, 0 unlimited (default 600)\n"
       "  --method NAME     run just one method (see README)\n"
       "  --first CHARS     allow any listed first cell with beam, nested, partial or partial128\n"
+      "  --gap OFFSET LEN  allow printable replacements in a window search\n"
+      "  --slice N         search one numbered part of a window stream\n"
       "  --pattern         match literals, ?, one * and [a-z] classes\n"
       "  --patterns        try up to 64 templates, one per line\n"
       "                    up to 113 cells outside the * in either mode\n"
@@ -142,7 +144,9 @@ static const Method methods[] = {
     {"partial128", partial128, 1, 45},
     {"ring", ring, 1, 46},
     {"ring132", ring132, 1, 48},
+    {"window", window_search, 114, 156},
     {"sieve", sieve, 74, 114},
+    {"indexed", indexed, 74, 114},
     {"cross", cross, 115, 122},
     {"dense", dense, 1, 87},
     {"compact", compact, 1, 73},
@@ -305,6 +309,8 @@ static Buffer encode(Buffer source) {
                 (unsigned)source.data[i], i);
         exit(EXIT_FAILURE);
       }
+    if (gap_end && (source.len < 114 || source.len > 156))
+      fail("window requires 114..156 source bytes");
     if (first_choices && !source.len)
       fail("--first requires nonempty source");
     encode_record(&out, source.data, source.len);
@@ -454,7 +460,7 @@ int main(int argc, char **argv) {
       usage(stdout);
       return 0;
     } else if (!strcmp(s, "--version")) {
-      puts("siege 1.4.0");
+      puts("siege 1.6.0");
       return 0;
     } else if (!strcmp(s, "--verbose") || !strcmp(s, "-v"))
       verbose = 1;
@@ -495,7 +501,22 @@ int main(int argc, char **argv) {
         fast = false;
       else if (!strcmp(s, "--exact"))
         exact = true;
-      else if (!strcmp(s, "--first")) {
+      else if (!strcmp(s, "--gap")) {
+        if (gap_end || i + 2 >= argc)
+          fail("expected one gap offset and length");
+        U offset = arg_unsigned(argv[++i]);
+        U count = arg_unsigned(argv[++i]);
+        if (!offset || offset > 46 || count > 113 || offset + count < 87 ||
+            offset + count > 113)
+          fail("gap must start at 1..46 and end at 87..113 (exclusive)");
+        gap_start = offset;
+        gap_end = offset + count;
+      } else if (!strcmp(s, "--slice")) {
+        if (++i == argc || window_sliced)
+          fail("expected one unsigned slice number");
+        window_slice = arg_unsigned(argv[i]);
+        window_sliced = true;
+      } else if (!strcmp(s, "--first")) {
         if (++i == argc || first_choices || !*argv[i])
           fail("expected one nonempty list of first cells");
         first_choices = argv[i];
@@ -521,6 +542,12 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
       }
     }
+  }
+  if (strategy && !strcmp(strategy, "window")) {
+    if (!gap_end || bundle || first_choices || mode != ENCODE)
+      fail("window requires --gap OFFSET LEN and plain Seed output");
+  } else if (gap_end || window_sliced) {
+    fail("--gap and --slice require --method window");
   }
   if (first_choices &&
       (bundle || !strategy ||

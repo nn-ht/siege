@@ -88,7 +88,21 @@ At a period of 132 words the fourth row starts exactly at output offset 396. The
 
 The `sieve` method varies the top byte of a word. When that change keeps the top two bits of the word fixed, it leaves the fold correction and the low 24 product bits unchanged. A table indexed by the six variable bits in each high byte filters displacements that preserve the fold bits for both tracks. Full recurrence checks decide which surviving changes can be combined. Restricting the displacements this way can discard valid programs.
 
+The `indexed` search moves the suffix boundary from column 174 to 182. This gives four more pairs freedom to change the middle row before the final join. It tries a shorter sequence of distinct first words per pair. If a pair has too few alternatives, it can revisit the preceding pair once.
+
+Both 184-word methods index the choices at column 133 by three bits from each of the two tempered prefixes. For a candidate that passes the full symbol test, the top five bits of the tempered word equal the symbol index divided by three, rounded down. Tempering and the twist are linear over XOR. For the selected bits, subtracting 133 only flips the parity contribution unless it borrows into the upper half of the word. Subtracting 501 on the other track can matter when it borrows into bit 15. Two extra bit sets cover every possible borrow by matching bits 8–14 and 9–14 respectively. The union is scanned in the original order and each survivor still has to pass both complete symbol tests.
+
 The `cross` method for 115–122 bytes uses two complete 214-word rows and a 196-word tail. In the internal join the upper row also controls a previously started sample. The search schedules both sample checks when the missing contributions become available.
+
+## An unused interval and a 176-word key
+
+In `triple.c`, the `window` method uses a 176-word key that repeats three times with a final 96-word prefix. The two contributions to an output are 396 columns apart, or 44 modulo 176. If source offsets 46 through 86 can vary, columns 136 through 171 can change in all three full rows. For sources up to 156 bytes the other constrained contributions fall outside those columns. At twist index 227, the generator begins reusing already twisted words. Counting samples from zero, the high bits of sample 113 still use the original word 623. Those of sample 114 use the updated word 1. The search checks both cases when the final prefix column fixes the wrap.
+
+The first pass uses the three-row changes from the same file. Each choice changes one column and cancels its effect on the next column. A dynamic program divides the free interval into four blocks. Each block has two halves whose choice indices must fit in 32 bits. The score discounts excess choices on the side stored in the hash table.
+
+The second pass first joins the two halves of each block to preserve four boundary states in row zero. Pairs of blocks then meet on row one. Finally the two remaining groups meet on row two. These seven 32-bit matches motivate the search for about 224 bits of choices. The estimate assumes roughly uniform states and does not guarantee a solution. Siege replays the complete key and checks every constrained byte plus the printable range in the gap.
+
+Each half-block has a mixed-radix path index. A slice divides each half into 16 consecutive ranges. The eight four-bit range numbers occupy one 32-bit unsigned integer, starting with the low bits for the first half of the first block. The slice narrows the search and uses a smaller hash table.
 
 ## Choosing a length and key together
 

@@ -6,6 +6,8 @@
 U a[625], b[625], k[625];
 const unsigned char *src;
 const char *first_choices;
+/* Only an explicit window search can relax these offsets. */
+U gap_start, gap_end;
 size_t length;
 int verbose;
 enum Verdict verdict;
@@ -23,6 +25,16 @@ bool check(int n) {
     key.limb[i] = k[i + 1] - i;
   if (n > 1 && !key.limb[n - 1])
     return false;
+  if (gap_end) {
+    Generator scan;
+    init_mt(&scan, key.limb, (size_t)n);
+    for (size_t i = 0; i < length; i++) {
+      int c = next_symbol(&scan);
+      if (i >= gap_start && i < gap_end ? c == '\n' : c != src[i])
+        return false;
+    }
+    return true;
+  }
   if (!first_choices)
     return matches(key.limb, (size_t)n, src, length);
   /* The first symbol depends on the final wrap. The beam searches can defer

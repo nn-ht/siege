@@ -178,9 +178,58 @@ static inline void join(U u, U v, L idx) {
   solutions[solution_count++] = kk;
 }
 #ifdef SHIFTED
-// Check both five-bit prefixes for 32 final-column choices at once.
+// Screen final-column choices by both five-bit prefixes.
 // Only survivors need both full symbol tests and a table insertion.
 static U vv[65536];
+#ifdef SIEVE
+/* The top five output bits represent the digit divided by three.
+   Of these bits, 1, 3 and 4 depend only on bits 15..31 of the upper
+   word, and bits 16..30 plus parity of the lower word. Parity flips
+   on subtracting the odd index. If a subtraction can borrow into
+   those high bits, include that candidate regardless of its tag. */
+static L tags[64][1024], borrow0[128][1024], borrow2[64][1024];
+static inline U prefix_bits(U x) {
+  return ((x >> 1) & 1u) | ((x >> 2) & 6u);
+}
+static inline U tag(U x, U y) {
+  return prefix_bits(x) | (prefix_bits(y) << 3);
+}
+static void index_choices(void) {
+  int i = S - 1;
+  memset(tags, 0, sizeof tags);
+  memset(borrow0, 0, sizeof borrow0);
+  memset(borrow2, 0, sizeof borrow2);
+  for (int w = 0; w < len[i]; w++) {
+    U x = a[i] + vv[w], y = a[i + distanceAB] + vv[w];
+    L bit = UINT64_C(1) << (w & 63);
+    U h = tag(temp(twist(0, x ^ 1u)) >> 27, temp(y) >> 27);
+    tags[h][w >> 6] |= bit;
+    borrow0[(x >> 8) & 127][w >> 6] |= bit;
+    borrow2[(y >> 9) & 63][w >> 6] |= bit;
+  }
+}
+typedef struct {
+  U u, v;
+  L code;
+} Probe;
+static Probe probes[128];
+static int in_flight;
+static void drain(void) {
+  for (int j = 0; j < in_flight; j++) {
+    Probe p = probes[j];
+    join(p.u, p.v, p.code);
+  }
+  in_flight = 0;
+}
+static inline void request_join(U u, U v, L code) {
+#if defined(__GNUC__)
+  __builtin_prefetch(&bucket[((u ^ v) * 2654435761u) >> (32 - width)], 0, 1);
+#endif
+  probes[in_flight++] = (Probe){u, v, code};
+  if (in_flight == 128)
+    drain();
+}
+#endif
 #endif
 static U visits;
 static void extend(bool reverse, int j, U x, U y, L id, U cutoff) {
@@ -199,6 +248,26 @@ static void extend(bool reverse, int j, U x, U y, L id, U cutoff) {
       other = temp(twist(b[i - D - 1], b[i - D]));
     U h1 = (tbase >> 27) ^ (U)(want(i) / 3),
       h2 = (other >> 27) ^ (U)(want(i - D) / 3);
+#ifdef SIEVE
+    U h = tag(h1 ^ (temp(twist(0, px)) >> 27), h2 ^ (temp(py) >> 27));
+    const L *t = tags[h], *p = borrow0[(px >> 8) & 127],
+            *q = borrow2[(py >> 9) & 63];
+    for (int l = 0; l * 64 < len[i]; l++) {
+      L bits = t[l] | p[l] | q[l];
+      while (bits) {
+        int w = l * 64 + ((U)bits ? ctz((U)bits) : 32 + ctz((U)(bits >> 32)));
+        bits &= bits - 1;
+        U d = vv[w], u = ((d + a[i]) ^ px) - i, v = ((d + a[r]) ^ py) - r;
+        if (!lowcheck(i, x, u) || !highcheck(i, v))
+          continue;
+        U gx = g(u), key = gx ^ g(v);
+        bucket[(key * 2654435761u) >> (32 - width)] =
+            (Point){key, gx, id * len[i] + w};
+        if (++*count >= cutoff)
+          return;
+      }
+    }
+#else
     for (int w = 0; w < len[i]; w += 32) {
       U any = 0, keep[32];
       for (int l = 0; l < 32; l++) {
@@ -221,6 +290,7 @@ static void extend(bool reverse, int j, U x, U y, L id, U cutoff) {
             return;
         }
     }
+#endif
     return;
   }
   if (reverse && (i & 1) &&
@@ -248,7 +318,11 @@ static void extend(bool reverse, int j, U x, U y, L id, U cutoff) {
         U t = g(u), key = t ^ g(v);
         bucket[(key * 2654435761u) >> (32 - width)] = (Point){key, t, code};
       } else
+#ifdef SIEVE
+        request_join(u + S, v + S + distanceAB, code);
+#else
         join(u + S, v + S + distanceAB, code);
+#endif
       (*count)++;
     } else
       extend(reverse, j + 1, u, v, code, cutoff);
@@ -298,6 +372,8 @@ static bool center(U budget) {
   for (int m = 0; m < len[S - 1]; m++)
     vv[m] = opts[S - 1].data[m].add;
 #ifdef SIEVE
+  index_choices();
+  in_flight = 0;
   const U rb = 1u << 30;
 #else
   const U rb = 1u << 27;
@@ -313,6 +389,9 @@ static bool center(U budget) {
   extend(false, 0, b[P - 1], b[P - 1 + distanceAB], 0, budget);
 
   extend(true, 0, b[Q - 1], b[Q - 1 + distanceAB], 0, rb);
+#ifdef SIEVE
+  drain();
+#endif
 
   release(bucket);
   for (int i = P; i < Q; i++)

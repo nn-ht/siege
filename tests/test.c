@@ -12,6 +12,59 @@
     }                                                                          \
   } while (0)
 
+/* A gap permits only printable replacements. The other cells and
+   the complete decoded file still have exact comparison semantics. */
+static void window_checks(void) {
+  Generator gen;
+  U one = 73;
+  unsigned char data[156];
+  for (;;) {
+    init_mt(&gen, &one, 1);
+    bool usable = true;
+    for (size_t i = 0; i < sizeof data; i++) {
+      data[i] = (unsigned char)next_symbol(&gen);
+      if (i >= 46 && i < 87 && data[i] == 10)
+        usable = false;
+    }
+    if (usable)
+      break;
+    one++;
+  }
+  k[1] = one;
+  set_source(data, sizeof data);
+  REQUIRE(window_search(0) == 0);
+  REQUIRE(check(1));
+  data[46] ^= 1;
+  data[86] ^= 1;
+  REQUIRE(!check(1));
+  gap_start = 46;
+  gap_end = 87;
+  REQUIRE(check(1));
+  data[87] ^= 1;
+  REQUIRE(!check(1));
+  data[87] ^= 1;
+  data[45] ^= 1;
+  REQUIRE(!check(1));
+  data[45] ^= 1;
+  for (;;) {
+    ++one;
+    init_mt(&gen, &one, 1);
+    bool contains_lf = false;
+    for (size_t i = 0; i < sizeof data; i++) {
+      data[i] = (unsigned char)next_symbol(&gen);
+      if (i >= 46 && i < 87 && data[i] == 10)
+        contains_lf = true;
+    }
+    if (contains_lf)
+      break;
+  }
+  k[1] = one;
+  REQUIRE(!check(1));
+  gap_end = gap_start = 0;
+  REQUIRE(check(1));
+  set_source(NULL, 0);
+}
+
 static void vector(const U *words, size_t size, const char *known) {
   Generator gen;
   init_mt(&gen, words, size);
@@ -258,6 +311,7 @@ static int ranks(U stream) {
 }
 int main(int argc, char **argv) {
   init_tables();
+  window_checks();
   known_answers();
   patterns();
   rounding();

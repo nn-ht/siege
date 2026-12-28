@@ -955,3 +955,433 @@ int ring(U stream) {
 }
 
 int ring132(U stream) { return ring_search(132, stream); }
+
+/* Window search. The caller explicitly declares a range of unused cells.
+   An ordinary exact-source search never calls this code. */
+bool window_sliced;
+U window_slice;
+enum { N = 176, D = 396 - 2 * N, R = 624 - 3 * N, LO = 136, END = N - 4 };
+static bool window_accepts(int j, U x) {
+  if (j < 0 || !(j & 1) || j >= 2 * (int)length ||
+      (j / 2 >= (int)gap_start && j / 2 < (int)gap_end))
+    return true;
+  return inside(x, symbol(src[j / 2]));
+}
+static bool window_fixed(int j) {
+  return j % N < LO || j % N >= END;
+}
+/* Positions 136..171 are free in each of the three complete rows.
+   The final 96 columns wrap once. Test each output when its last
+   contributing word becomes available, including the in-place twist
+   starting at word index 227 (zero based). */
+static bool window_prefix(void) {
+  /* Use the same linear right inverse as the direct layout to set
+     the high byte of the final word before the twist wraps. */
+  const U *corr = direct_corrections();
+  U last = rnd();
+  a[0] = z[0];
+  a[624] = last;
+  for (int j = N; j <= 3 * N; j += N) {
+    a[j] = rnd();
+    b[j] = rnd();
+  }
+  b[N - 1] = back(b[N], N, a[N]);
+  b[N - 2] = back(b[N - 1], N - 1, revA(a[N], N, N));
+  b[0] = H;
+  b[1] = last;
+  for (int i = 1; i < LO; i++) {
+    for (int t = 0;; t++) {
+      if (!(t & 0x3ffff))
+        poll_time();
+      if (t == 24000000)
+        return false;
+      k[i] = i == R ? last - mix(a[623], 624) : rnd();
+      if (i == R - 1) {
+        U y = k[i];
+        U shift = temp(twist(b[226], b[227])) >> 24;
+        U goal = (U)((symbol(src[113]) * 256 + 128) / 96);
+        y ^= corr[(temp(y) >> 24) ^ shift ^ goal];
+        k[i] = ((y + 623) ^ g(b[622])) - mix(a[622], 623);
+      }
+      for (int j = i; j < 624; j += N) {
+        a[j] = mix(a[j - 1], j) + k[i];
+        if (j == 1)
+          z[624] = a[1];
+        else
+          b[j] = step(b[j - 1], j, a[j]);
+      }
+      if (!(i & 1))
+        break;
+      if (i == D - 1 &&
+          !window_accepts(N - 1, twist(b[N - 2], b[N - 1]) ^ b[3 * N + i]))
+        continue;
+      int p = i - D;
+      if (p > 1 && !window_accepts(p, twist(b[p - 1], b[p]) ^ b[2 * N + i]))
+        continue;
+      if (p > 0 && i < R && N + p < 227 &&
+          !window_accepts(N + p, twist(b[N + p - 1], b[N + p]) ^ b[3 * N + i]))
+        continue;
+      /* j is one based. Sample 113 still draws its high bits from
+         word 226. Sample 114 reuses twisted word 1, whose input
+         depends on the wrap. Defer that input's top bit until i=95. */
+      int q = N + i - 227;
+      if (q == 2) {
+        U v = twist(b[N + i - 1], b[N + i]) ^ b[q + 396];
+        if (!window_accepts(N + i, v ^ twist(0, b[q])) &&
+            !window_accepts(N + i, v ^ twist(H, b[q])))
+          continue;
+      }
+      if (q > 2 &&
+          !window_accepts(N + i, twist(b[N + i - 1], b[N + i]) ^
+                                     twist(b[q - 1], b[q]) ^ b[q + 396]))
+        continue;
+      if (i == R - 1) {
+        U wrap = step(b[623], 1, last);
+        if (!window_accepts(1, twist(H, wrap) ^ b[397]) ||
+            !window_accepts(227, twist(b[226], b[227]) ^ b[623]) ||
+            !window_accepts(229,
+                            twist(b[228], b[229]) ^ twist(wrap, b[2]) ^ b[398]))
+          continue;
+      }
+      break;
+    }
+  }
+  /* Each change must cancel on all three A tracks. */
+  for (int i = LO; i < END; i++) {
+    choose(i, N, 2600);
+    shuffle(op[i].data, op[i].size, sizeof(Delta));
+    poll_time();
+  }
+  bool ok = false;
+  for (int t = 0; t < 4096; t++) {
+    if (!(t & 31))
+      poll_time();
+    k[END] = rnd();
+    for (int j = END; j < 3 * N; j += N)
+      a[j] = mix(a[j - 1], j) + k[END];
+    if (connect(N)) {
+      ok = true;
+      break;
+    }
+  }
+  if (!ok)
+    return false;
+  for (int i = END + 1; i < N; i++)
+    for (int j = i; j < 3 * N; j += N)
+      a[j] = mix(a[j - 1], j) + k[i];
+  for (int i = 1; i <= 624; i++)
+    assert(a[i] == mix(a[i - 1], i) + k[1 + (i - 1) % N]);
+  for (int base = 0; base < 3 * N; base += N)
+    for (int i = base + N; i >= base + END; i--)
+      b[i - 1] = back(b[i], i, a[i]);
+  /* The joins can still change columns LO..END-1. Reject a newline
+     now if neither word of a gap cell depends on those columns.
+     All gap cells precede the in-place wrap at word 227. */
+  Generator gen = {0};
+  memcpy(gen.state, b, sizeof gen.state);
+  gen.state[1] = step(b[623], 1, last);
+  for (size_t i = 0; i < length; i++) {
+    int c = next_symbol(&gen);
+    if (i < gap_start || i >= gap_end) {
+      if (c != src[i])
+        return false;
+    } else if (c == '\n') {
+      int j = 2 * (int)i;
+      if (window_fixed(j) && window_fixed(j + 1) && window_fixed(j + 2) &&
+          window_fixed(j + 397) && window_fixed(j + 398))
+        return false;
+    }
+  }
+  return true;
+}
+/* Close the first B track in four blocks, the second in two pairs
+   of blocks and the third with one final join. A path stores two
+   mixed-radix indices rather than the complete list of changes. */
+enum { LANES_W = 128 };
+/* Only exact state matches can advance. */
+static U window_bits, window_slots;
+static U slice_begin, slice_end;
+
+typedef struct {
+  U left, right;
+} Path;
+typedef struct {
+  int lo, mid, hi;
+  U capacity, size;
+  Path *paths;
+} Piece;
+typedef struct {
+  U state;
+  Path one, two;
+} Hit;
+typedef struct {
+  U size, capacity;
+  Hit *hits;
+} Group;
+static Entry *window_map;
+static Entry queued[LANES_W];
+static U qsize;
+static Piece window_parts[4];
+static Group window_groups[2];
+static L window_visits;
+static inline U window_hash(U x) {
+  return x * 2654435761u >> (32 - window_bits);
+}
+/* A slice can use a smaller table. Probe adjacent slots for distinct
+   28-bit hashes to avoid losing a path to the extra collisions. */
+static inline U window_slot(U x) {
+  U h = window_hash(x);
+  if (window_sliced) {
+    for (int i = 0; i < 32; i++) {
+      Entry e = window_map[h];
+      if (e.code == ~0u ||
+          ((e.state * 2654435761u) >> 4) == ((x * 2654435761u) >> 4))
+        break;
+      h = (h + 1) & (window_slots - 1);
+    }
+  }
+  return h;
+}
+static void window_flush(Piece *p, bool right) {
+  for (U i = 0; i < qsize; i++) {
+    Entry v = queued[i], e = window_map[window_slot(v.state)];
+    if (e.state == v.state && e.code != ~0u && p->size < p->capacity) {
+      p->paths[p->size++] =
+          right ? (Path){e.code, v.code} : (Path){v.code, e.code};
+    }
+  }
+  qsize = 0;
+}
+static void enumerate_half(Piece *p, bool rev, bool build, int i, U x, U code) {
+  Choices *o = op + i;
+  if (i != (rev ? p->mid : p->mid - 1)) {
+    for (U t = 0; t < o->size; t++) {
+      U ax = a[i] + o->data[t].add;
+      enumerate_half(p, rev, build, i + (rev ? -1 : 1),
+                     rev ? back(x, i, ax) : step(x, i, ax), code * o->size + t);
+      if (p->size == p->capacity)
+        break;
+    }
+    return;
+  }
+  U base = code * o->size;
+  if ((window_visits >> 18) != ((window_visits + o->size) >> 18))
+    poll_time();
+
+  window_visits += o->size;
+  if (base >= slice_end || base + o->size <= slice_begin)
+    return;
+  U start = base < slice_begin ? slice_begin - base : 0;
+  U end = base + o->size > slice_end ? slice_end - base : o->size;
+  for (U t = start; t < end; t++) {
+    U ax = a[i] + o->data[t].add;
+    U state = rev ? back(x, i, ax) : step(x, i, ax);
+    if (build)
+      window_map[window_slot(state)] = (Entry){state, base + t};
+    else {
+#if defined(__GNUC__)
+      __builtin_prefetch(window_map + window_hash(state), 0, 1);
+#endif
+      queued[qsize++] = (Entry){state, base + t};
+      if (qsize == LANES_W)
+        window_flush(p, rev);
+    }
+  }
+}
+static L window_ways(int lo, int hi) {
+  L r = 1;
+  for (int i = lo; i < hi; i++) {
+    r *= op[i].size;
+    if (r > UINT32_MAX)
+      return UINT64_MAX;
+  }
+  return r;
+}
+/* Split each half into 16 consecutive ranges. Eight half-block
+   numbers fill the 32 bits of --slice, least significant first. */
+static void slice_range(Piece *p, bool rev) {
+  L count = rev ? window_ways(p->mid, p->hi) : window_ways(p->lo, p->mid);
+  slice_begin = 0;
+  slice_end = (U)count;
+  if (window_sliced) {
+    U shift = (U)(p - window_parts) * 8 + (rev ? 4 : 0);
+    U which = (window_slice >> shift) & 15u;
+    slice_begin = (U)(count * which / 16);
+    slice_end = (U)(count * (which + 1) / 16);
+  }
+}
+static void window_gather(Piece *p) {
+  bool first = window_ways(p->lo, p->mid) > window_ways(p->mid, p->hi);
+  memset(window_map, 255, window_slots * sizeof(Entry));
+  p->capacity = window_sliced ? 1000000 : 64000000;
+  p->size = 0;
+  p->paths = grow(NULL, p->capacity, sizeof(Path));
+  for (int i = 0; i < 2; i++) {
+    bool rev = first ^ i;
+    int col = rev ? p->hi - 1 : p->lo;
+    window_visits = qsize = 0;
+    slice_range(p, rev);
+    enumerate_half(p, rev, !i, col, b[rev ? col : col - 1], 0);
+    window_flush(p, rev);
+  }
+}
+static void unpack_piece(Piece *p, Path c, Delta *v) {
+  unpack(p->lo, p->mid, c.left, v, 0, false);
+  unpack(p->mid, p->hi, c.right, v, 0, true);
+}
+static U window_follow(Piece *p, Path c, int shift, bool rev, U initial) {
+  Delta v[N];
+  unpack_piece(p, c, v);
+  for (int t = p->lo; t < p->hi; t++) {
+    int i = rev ? p->hi - 1 - (t - p->lo) : t;
+    U ax = a[i + shift] + v[i].add;
+    initial = rev ? back(initial, i + shift, ax) : step(initial, i + shift, ax);
+  }
+  return initial;
+}
+static bool window_unite(int j) {
+  Group *g = window_groups + j;
+  Piece *l = window_parts + j * 2, *r = l + 1;
+  window_gather(l);
+  window_gather(r);
+  memset(window_map, 255, window_slots * sizeof(Entry));
+  for (U i = 0; i < l->size; i++) {
+    if (!(i & 0xffff))
+      poll_time();
+    U v = window_follow(l, l->paths[i], N, false, b[l->lo - 1 + N]);
+    window_map[window_slot(v)] = (Entry){v, i};
+  }
+  g->size = 0;
+  g->capacity = window_sliced ? 1u << 14 : 1u << 20;
+  g->hits = grow(NULL, g->capacity, sizeof(Hit));
+  for (U i = 0; i < r->size; i++) {
+    if (!(i & 0xffff))
+      poll_time();
+    U v = window_follow(r, r->paths[i], N, true, b[r->hi - 1 + N]);
+    Entry e = window_map[window_slot(v)];
+    if (e.state != v || e.code == ~0u)
+      continue;
+    Path left = l->paths[e.code], right = r->paths[i];
+    U w;
+    if (j) {
+      w = window_follow(r, right, 2 * N, true, b[2 * N + r->hi - 1]);
+      w = window_follow(l, left, 2 * N, true, w);
+    } else {
+      w = window_follow(l, left, 2 * N, false, b[2 * N + l->lo - 1]);
+      w = window_follow(r, right, 2 * N, false, w);
+    }
+    g->hits[g->size++] = (Hit){w, left, right};
+    if (g->size == g->capacity)
+      break;
+  }
+  release(l->paths);
+  release(r->paths);
+
+  return g->size > 0;
+}
+/* Locate a candidate in the same division used by slice_range. */
+static U window_range_id(int piece, Path p) {
+  Piece *v = window_parts + piece;
+  L a0 = window_ways(v->lo, v->mid), a1 = window_ways(v->mid, v->hi);
+  U l = (U)(((L)p.left * 16 + 15) / a0);
+  U r = (U)(((L)p.right * 16 + 15) / a1);
+  return (l | (r << 4)) << (8 * piece);
+}
+static bool recover_hit(Hit h, Hit t) {
+  Delta v[N];
+  unpack_piece(window_parts, h.one, v);
+  unpack_piece(window_parts + 1, h.two, v);
+  unpack_piece(window_parts + 2, t.one, v);
+  unpack_piece(window_parts + 3, t.two, v);
+  U saved[N + 1];
+  memcpy(saved, k, sizeof saved);
+  for (int i = LO; i < END; i++) {
+    k[i] += v[i].add;
+    k[i + 1] += v[i].fix;
+  }
+  if (check(N)) {
+    if (verbose) {
+      U id = window_range_id(0, h.one) | window_range_id(1, h.two) |
+             window_range_id(2, t.one) | window_range_id(3, t.two);
+      fprintf(stderr, "slice %" PRIu32 ", ", id);
+    }
+    return true;
+  }
+  memcpy(k, saved, sizeof saved);
+  return false;
+}
+/* Balance the four joins with bounded storage and 32-bit path
+   indices. Additional candidates on the stored side have diminishing
+   value when the hash table is full. */
+static bool window_plan(void) {
+  double dp[5][END + 1] = {{0}};
+  int prev[5][END + 1] = {{0}}, split[5][END + 1] = {{0}};
+  for (int t = 1; t <= 4; t++) {
+    for (int hi = LO + 2 * t; hi <= END; hi++) {
+      for (int lo = LO; lo < hi - 1; lo++) {
+        if (t == 1 ? lo != LO : !dp[t - 1][lo])
+          continue;
+        for (int mid = hi - 1; mid > lo; --mid) {
+          L l = window_ways(lo, mid), r = window_ways(mid, hi);
+          if (l > UINT32_MAX || r > UINT32_MAX)
+            continue;
+          double x = log2((double)l), y = log2((double)r);
+          double score = dp[t - 1][lo] +
+                         fmin(57.8, fmin(27.4, fmin(x, y)) +
+                                        fmin(31.95, fmax(x, y)));
+          if (score > dp[t][hi] + 1e-10) {
+            dp[t][hi] = score;
+            prev[t][hi] = lo;
+            split[t][hi] = mid;
+          }
+        }
+      }
+    }
+  }
+  /* Four first-row matches, two second-row matches and one final
+     match consume about 7 * 32 bits. Leave room for lucky streams. */
+  if (dp[4][END] < 220)
+    return false;
+  int i = END;
+  for (int t = 4; t > 0; --t) {
+    int lo = prev[t][i];
+    window_parts[t - 1] = (Piece){lo, split[t][i], i, 0, 0, NULL};
+    i = lo;
+  }
+  return true;
+}
+static bool solve_window(void) {
+  if (!window_plan())
+    return false;
+  window_bits = window_sliced ? 26 : 28;
+  window_slots = 1u << window_bits;
+  for (int i = LO; i < END - 1; i++)
+    for (int base = 0; base <= 2 * N; base += N)
+      b[i + base] = step(b[i + base - 1], i + base, a[i + base]);
+  window_map = grow(NULL, window_slots, sizeof(Entry));
+  if (!window_unite(0) || !window_unite(1))
+    return false;
+  memset(window_map, 255, window_slots * sizeof(Entry));
+  for (U i = 0; i < window_groups[0].size; i++) {
+    U v = window_groups[0].hits[i].state;
+    window_map[window_slot(v)] = (Entry){v, i};
+  }
+  for (U i = 0; i < window_groups[1].size; i++) {
+    Hit t = window_groups[1].hits[i];
+    Entry e = window_map[window_slot(t.state)];
+    if (e.state == t.state && e.code != ~0u &&
+        recover_hit(window_groups[0].hits[e.code], t))
+      return true;
+  }
+  return false;
+}
+int window_search(U stream) {
+  if (length < 114 || length > 156 || !gap_start || gap_start > 46 ||
+      gap_end < 87 || gap_end > 113)
+    return 0;
+  reseed(stream);
+  rows = 3;
+  tmp = (Choices){0};
+  memset(op, 0, sizeof op);
+  return window_prefix() && solve_window() ? N : 0;
+}
