@@ -1,0 +1,9 @@
+* text=auto
+*.c text eol=lf
+*.h text eol=lf linguist-language=C
+*.b98 -text
+*.seed -text
+*.in -text
+*.out -text
+Makefile text eol=lf
+*.lisp -text

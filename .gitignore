@@ -1,0 +1,6 @@
+/build/
+/siege
+/siege.exe
+*.o
+*.dSYM/
+*.core
